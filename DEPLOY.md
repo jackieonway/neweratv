@@ -1,6 +1,6 @@
 # 拉取镜像并部署 NewEraTV
 
-需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下面用 `1.0.0` 举例，不代表该版本已经发布。使用固定版本，便于回滚。
+需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下面以 `1.2.0` 为例。请在发布页确认目标标签及 digest 后再部署；若发布页尚未列出该版本，先继续使用已发布版本。不要使用浮动标签。
 
 选择一种方式：**没有数据库，走方案 A；已有 PostgreSQL，走方案 B**。两套配置不能混在同一个 `compose.yaml` 中。
 
@@ -20,6 +20,14 @@ services:
       NEWERATV_USERNAME: ${NEWERATV_USERNAME:?请设置站长用户名}
       NEWERATV_PASSWORD: ${NEWERATV_PASSWORD:?请设置站长密码}
       DATABASE_URL: postgres://neweratv:${POSTGRES_PASSWORD:?请设置数据库密码}@postgres:5432/neweratv
+      CALENDAR_BANGUMI: ${CALENDAR_BANGUMI-true}
+      CALENDAR_BILIBILI_ANIME: ${CALENDAR_BILIBILI_ANIME-true}
+      CALENDAR_BILIBILI_GUOCHUANG: ${CALENDAR_BILIBILI_GUOCHUANG-true}
+      CALENDAR_BANGUMI_DATA: ${CALENDAR_BANGUMI_DATA-false}
+      CALENDAR_STATIC_REVIEW: ${CALENDAR_STATIC_REVIEW-}
+      TRUSTED_ORIGINS: ${TRUSTED_ORIGINS-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-}
+      NEWERATV_OWNER_CREDENTIAL_VERSION: ${NEWERATV_OWNER_CREDENTIAL_VERSION:-1}
     depends_on:
       postgres:
         condition: service_healthy
@@ -46,10 +54,14 @@ volumes:
 在同一目录创建 `.env`，将两个示例密码替换为**不同的强随机密码**。数据库密码可用 `openssl rand -hex 32` 生成，以免拼接数据库 URL 时还需要转义。
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.0.0
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.0
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
+# 反代后的 HTTPS 来源，例如 https://tv.example.com
+# TRUSTED_ORIGINS=https://tv.example.com
+# 直连应用的反代 IP 或网段；Docker 桥接网关常见为 172.18.0.1，以实际网络为准
+# TRUSTED_PROXIES=172.18.0.1
 POSTGRES_PASSWORD='替换为十六进制随机密码'
 ```
 
@@ -81,21 +93,57 @@ services:
       NEWERATV_USERNAME: ${NEWERATV_USERNAME:?请设置站长用户名}
       NEWERATV_PASSWORD: ${NEWERATV_PASSWORD:?请设置站长密码}
       DATABASE_URL: ${DATABASE_URL:?请配置 PostgreSQL 连接地址}
+      CALENDAR_BANGUMI: ${CALENDAR_BANGUMI-true}
+      CALENDAR_BILIBILI_ANIME: ${CALENDAR_BILIBILI_ANIME-true}
+      CALENDAR_BILIBILI_GUOCHUANG: ${CALENDAR_BILIBILI_GUOCHUANG-true}
+      CALENDAR_BANGUMI_DATA: ${CALENDAR_BANGUMI_DATA-false}
+      CALENDAR_STATIC_REVIEW: ${CALENDAR_STATIC_REVIEW-}
+      TRUSTED_ORIGINS: ${TRUSTED_ORIGINS-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-}
+      NEWERATV_OWNER_CREDENTIAL_VERSION: ${NEWERATV_OWNER_CREDENTIAL_VERSION:-1}
 ```
 
 对应的 `.env`：
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.0.0
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.0
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
+# 反代后的 HTTPS 来源，例如 https://tv.example.com
+# TRUSTED_ORIGINS=https://tv.example.com
+# 直连应用的反代 IP 或网段；Docker 桥接网关常见为 172.18.0.1，以实际网络为准
+# TRUSTED_PROXIES=172.18.0.1
 DATABASE_URL='postgres://neweratv:替换为URL编码后的数据库密码@postgres.example.net:5432/neweratv?sslmode=verify-full'
 ```
 
 - `postgres.example.net` 应替换为容器能解析并访问的真实数据库地址。另一套 Compose 的数据库也可通过共享 Docker 网络访问，但两个服务必须加入同一个网络，并使用服务名或网络别名。
 - 用户名或密码中的 `@`、`:`、`/`、`#`、`%` 等字符须按 URL 组件做百分号编码；`.env` 的引号不能替代 URL 编码。
 - 远程数据库示例启用了 TLS 证书和主机名校验。数据库证书的主机名须匹配连接地址。使用私有 CA 时，把供应商提供的 CA 证书保存为部署目录的 `postgres-ca.pem`，在 `app.volumes` 添加 `./postgres-ca.pem:/etc/neweratv/postgres-ca.pem:ro`，并在 `app.environment` 添加 `PGSSLROOTCERT: /etc/neweratv/postgres-ca.pem`。
+
+## 动漫放送新增配置
+
+`1.1.0` 新增以下环境变量。未设置时，Bangumi、B 站番剧和国创三个主来源默认开启；显式写入 `false`、空值或拼写错误都会关闭对应来源。修改后执行 `docker compose up -d --no-build app` 重建应用容器，`docker compose restart app` 不会读取新的环境变量。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CALENDAR_BANGUMI` | 开启 | 首页「新番放送」和动漫页的 Bangumi 常规放送，来源 `api.bgm.tv` |
+| `CALENDAR_BILIBILI_ANIME` | 开启 | 动漫页 B 站番剧时间表，来源 `api.bilibili.com` |
+| `CALENDAR_BILIBILI_GUOCHUANG` | 开启 | 动漫页 B 站国创时间表，来源 `api.bilibili.com` |
+| `CALENDAR_BANGUMI_DATA` | 关闭 | 可选静态排期推算，开启时还需配置有效的 `CALENDAR_STATIC_REVIEW` |
+| `CALENDAR_STATIC_REVIEW` | 空 | 人工核验记录（单行 JSON）；`CALENDAR_BANGUMI_DATA=true` 且记录有效时才会抓取 `cdn.jsdelivr.net` |
+
+上面的 Compose 示例用 `${VAR-true}` / `${VAR-false}` 表达默认值：变量未设置时取默认值，显式留空或写 `false` 都会关闭对应来源。若需要完全禁止日历出站请求，将四个来源开关（含 `CALENDAR_BANGUMI_DATA`）都设为 `false`。
+
+启用 `CALENDAR_BANGUMI_DATA` 前，维护者需对照上游发布确认固定版本、抽查本周排期和站点 ID 模板，下载 `https://cdn.jsdelivr.net/npm/bangumi-data@<固定版本>/dist/data.json` 并对原始 JSON 字节执行 `sha256sum`。将核验依据记录到部署文档后，在 `.env` 中配置单行 JSON（Compose 用单引号包裹）：
+
+```text
+{"reviewer":"维护者标识","verified_at":"带偏移时间","upstream":"上游发行号","version":"相同的三段数字版本","sha256":"64位小写摘要","week_start":"适用周的周一 YYYY-MM-DD"}
+```
+
+确认后设置 `CALENDAR_BANGUMI_DATA=true` 并重建容器。应用每 12 小时检查一次静态包，60 秒超时，拒绝压缩传输和超过 32 MiB 的响应；`verified_at` 满 12 小时标旧、满 72 小时或跨周后不再有效。
+
+应用容器需能直连 `api.bgm.tv`、`api.bilibili.com`、`cdn.jsdelivr.net`（开启静态推算时）、`api.github.com`（版本检查）以及已配置的视频源、直播源和 EPG。日历刷新客户端不读取 `HTTP_PROXY` / `HTTPS_PROXY`。使用反向代理或 CDN 时，不要共享缓存 `/api/bangumi/calendar` 和 `/api/anime/calendar`；应用对这两个接口返回 `Cache-Control: private, no-store`。
 
 ## 启动与检查
 
@@ -114,6 +162,33 @@ curl -fsS http://127.0.0.1:8080/api/server-config
 在部署主机打开 `http://127.0.0.1:8080/login`，使用 `.env` 中的站长账号登录。两个配置默认只在宿主机回环地址监听；需要公网访问时，用 HTTPS 反向代理转发到应用，并正确设置 `X-Forwarded-Proto`。若修改了 `NEWERATV_PORT`，检查命令和反代的上游地址也要改成对应端口。对于流式搜索与源验证（`/api/search/ws`、`/api/admin/source/validate`）及媒体转发路径，应关闭代理缓冲并适当放宽读超时。
 
 `docker compose up -d` 会按配置重建需要更新的应用容器；只执行 `docker compose restart app` **不会**读取修改后的环境变量。若数据库连不上，先查 `docker compose logs app`，再检查 DNS、端口、防火墙、数据库用户权限及 TLS 设置。
+
+## 反向代理与登录设备 IP
+
+应用只提供 HTTP。公网部署应由前置反代终止 TLS，并正确设置转发头：
+
+| 变量 / 请求头 | 作用 |
+| --- | --- |
+| `TRUSTED_ORIGINS` | 反代后对外地址与容器 `Host` 不一致时，填写精确的 `https://域名`，用于登录、注册、退出等状态变更接口的 Origin 校验 |
+| `TRUSTED_PROXIES` | 直连应用的反代 IP 或 IPv4 CIDR。只有直连对端命中此列表，后端才信任 `X-Forwarded-Proto` 和 `X-Forwarded-For` |
+| `X-Forwarded-Proto` | 反代设置为 `https`，登录 cookie 才会追加 `Secure` |
+| `X-Forwarded-For` | 由最外层可信代理写入真实客户端 IP；应用只取首段。不要让客户端入站头直接成为首段 |
+
+Nginx 示例：
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For $remote_addr;
+```
+
+`TRUSTED_PROXIES` 填的是**直连应用容器的代理地址**，不是客户端公网 IP：
+
+- 宿主机 Nginx 通过 `127.0.0.1:8080` 转发到 Docker 发布端口时，通常是 Docker 网桥网关，例如 `172.18.0.1`；可用 `docker network inspect <项目名>_default -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}'` 查看；
+- 反代容器与应用在同一 Docker 网络时，填反代容器 IP 或其网段；
+- 经 CDN、frp 或多层代理时，确认最外层把真实客户端 IP 写入 trusted 层可读取的请求头，并由可信反代覆盖 `X-Forwarded-For`。
+
+未配置 `TRUSTED_PROXIES` 时，后端忽略上述转发头，登录设备列表会显示 Docker 网关等直连地址（例如 `172.18.0.1`），而不是真实客户端 IP。修改配置后执行 `docker compose up -d --no-build app` 重建应用容器；`docker compose restart app` 不会读取新变量。已有会话记录不会回填 IP，重新登录后生成的新记录才会使用新配置。
 
 ## 数据存在哪里，如何备份
 
@@ -165,12 +240,32 @@ docker compose exec -T postgres pg_dump -U neweratv -d neweratv -Fc \
 
 方案 B 用数据库供应商的备份功能，或从能连到库的环境用匹配数据库版本的 `pg_dump -Fc` 导出。把备份复制到独立存储；命名卷不是备份。恢复时先停止应用写入，将备份用 `pg_restore --exit-on-error --no-owner` 恢复到空的专用数据库，确认角色权限后再让应用连接恢复库。后台导出的 `.dat` 可用于支持版本之间的应用数据迁移；导入会覆盖目标站点数据，不能替代数据库备份。
 
-## 升级与旧密码
+## 升级、恢复与回滚
 
-1. 备份 PostgreSQL，并保留当前镜像标签与 `.env`。
-2. 将 `NEWERATV_IMAGE` 改成目标版本，运行 `docker compose pull app` 与 `docker compose up -d --no-build app`；数据库主版本升级应另外规划，不要只改数据库镜像标签。
-3. 检查 `/api/server-config`、站长登录和关键业务数据。回滚时，如果目标镜像已经写入新密码格式或改变数据库结构，应同时恢复升级前的数据库备份。
+### 从 v1.1.0 升级到 v1.2.0
 
-新版只读取 `NEWERATV_USERNAME`、`NEWERATV_PASSWORD`，不读取 `USERNAME`、`PASSWORD` 或更早的前缀。旧明文密码和无版本哈希不能用于登录，不会被自动转换。用环境变量设置的站长账号登录后台，在「用户管理」为受影响账号重设密码；播放记录、收藏和配置不需要清空。需要让升级前的已签发会话失效时，一同轮换 `NEWERATV_PASSWORD`。
+1. **备份** PostgreSQL 和部署目录的 `.env`，记录原镜像标签，保留原数据库卷。不在此步骤升级 PostgreSQL 主版本。
+2. **更新配置**：按[反向代理说明](#反向代理与登录设备-ip)核对 `TRUSTED_ORIGINS` 和 `TRUSTED_PROXIES`。生产保持旧 Cookie 兑换关闭：确保应用容器没有 `NEWERATV_MIGRATION_DEADLINE` 环境变量。通知用户升级后需重新登录。
+3. **升级应用**：将 `NEWERATV_IMAGE` 改成已发布的 `ghcr.io/jackieonway/neweratv:1.2.0`，执行 `docker compose pull app`。停止旧应用（`docker compose stop app`），再执行 `docker compose up -d --no-build app`。新应用使用原数据库，启动时自动运行会话和个人偏好迁移；确认应用数据库账号有建表、建索引和修改现有表的权限。
+4. **验收**：检查应用日志、`/api/server-config` 返回的版本、站长重新登录、「我的 → 账号与会话」以及原有业务数据；通过公网 HTTPS 部署时，另检查登录 Cookie 的 `Secure` 属性和设备 IP。
 
-含旧密码字段的 `.dat` 会在写库前被拒绝。已有旧版数据库时优先保留数据库，在升级后重置账号密码再导出新版备份。站长密码不随新版备份迁移，恢复后由目标部署的环境变量决定。
+轮换站长密码时，一并递增 `NEWERATV_OWNER_CREDENTIAL_VERSION`（默认 `1`），并重建应用容器。多实例应协调使用同一版本；过渡期仍使用旧版本的实例会拒绝站长认证。
+
+### 恢复 v1.2.0 的数据库快照
+
+全量快照会恢复会话记录。**恢复后先保持应用流量隔离**，确认所有实例的旧 Cookie 兑换关闭，再对恢复出的目标库执行：
+
+```sql
+BEGIN;
+UPDATE auth_sessions SET revoked_at = NOW() WHERE revoked_at IS NULL;
+UPDATE auth_migration_window SET enabled = false;
+COMMIT;
+```
+
+检查快照中原有的访问 Cookie 和刷新 Cookie 都被拒绝、重新登录成功后，再开放流量。后台加密 `.dat` 是应用数据导出，不包含会话凭据。
+
+### 回滚边界与更早版本升级
+
+- **不要直接回滚到会接受旧 `auth` Cookie 的镜像。** 撤销 v1.2.0 会话或恢复旧数据库备份并不能阻止旧镜像接受旧凭据。确需回滚时，须先在隔离环境确认旧认证会被拒绝；无法确认时优先前向修复。
+- 更早版本升级时，应用也会自动补齐日历增量迁移。已有 `.env` 中的 `CALENDAR_*=false` 或空值会继续关闭对应来源。
+- 站长账号仍使用 `NEWERATV_USERNAME` 和 `NEWERATV_PASSWORD`。不支持旧明文密码和无版本哈希，受影响的账号由站长在后台重置密码；无需清空播放记录、收藏或配置。站长密码不随 `.dat` 导出，含不支持密码格式的备份会在写库前被拒绝。
