@@ -1,6 +1,6 @@
 # 拉取镜像并部署 NewEraTV
 
-需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下面以 [v1.2.2](https://github.com/jackieonway/neweratv/releases/tag/v1.2.2) 为例。请在发布页确认目标标签及 digest 后再部署；若发布页尚未列出该版本，先继续使用已发布版本。不要使用浮动标签。
+需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下文以 v1.2.3 为例。请核对目标标签及镜像摘要后再部署。若发布页尚未列出该版本，先沿用已发布的固定版本。
 
 选择一种方式：**没有数据库，走方案 A；已有 PostgreSQL，走方案 B**。两套配置不能混在同一个 `compose.yaml` 中。
 
@@ -56,7 +56,7 @@ volumes:
 在同一目录创建 `.env`，将两个示例密码替换为**不同的强随机密码**。数据库密码可用 `openssl rand -hex 32` 生成，以免拼接数据库 URL 时还需要转义。
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.2
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.3
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
@@ -110,7 +110,7 @@ services:
 对应的 `.env`：
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.2
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.3
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
@@ -127,7 +127,13 @@ DATABASE_URL='postgres://neweratv:替换为URL编码后的数据库密码@postgr
 
 ## 播放与投屏
 
-点播页默认使用「站内播放」。选择「浏览器播放」可使用浏览器原生控制条和支持的投屏功能。展开选集面板，分别在片头结束和片尾开始的位置点击「设置片头」「设置片尾」，开启「跳过片头片尾」。片尾按距结束的时间计算。
+点播页默认使用「站内播放」。手机浏览器自动接管视频时，网页会等视频时长有效后再恢复观看位置。选择「浏览器播放」可使用浏览器原生控制条和设备支持的投屏功能。
+
+**设置片头片尾**
+
+- 站内播放时，打开播放器右上角的设置菜单。选择「浏览器播放」「HLS 兼容」或网页检测到浏览器自动接管时，选集上方会显示「片头片尾设置」。手机上退出全屏后可查看。如果自动接管后没有显示面板，可手动切换到「浏览器播放」。
+- 在片头结束时点击「设置片头」，在片尾开始时点击「设置片尾」。每次点击会读取当时的播放进度并保存。片尾按剩余时长计算，例如 40 分钟的剧集在第 38 分钟点击，片尾就会跳过 2 分钟。
+- 开启「跳过片头片尾」后生效。要修改时间，调整播放位置后再点一次。点击面板中的「清除设置」可同时清除两项。
 
 独立播放器忽略网页跳转时，可选择「HLS 兼容」。此模式按完整分片裁剪点播清单，修改跳过设置后点击「重新加载清单」。进度按原片时间记录。遇到跨域限制、加密或不支持的清单时会尝试播放原片。独立播放器完全停止回传进度时，只能保存最后一次收到的位置。
 
@@ -139,7 +145,7 @@ DATABASE_URL='postgres://neweratv:替换为URL编码后的数据库密码@postgr
 
 ## 动漫放送配置
 
-v1.2.1 的首页「新番放送」和动漫页「每日放送」汇总已启用的来源。首页从北京时间当天开始展示本周作品，同一作品只显示一次。部分来源不可用时，其余来源仍可显示。
+首页「新番放送」和动漫页「每日放送」汇总已启用的来源。首页从北京时间当天开始展示本周作品，同一作品只显示一次。部分来源不可用时，其余来源仍可显示。
 
 `1.1.0` 新增以下环境变量。未设置时，Bangumi、B 站番剧和国创三个主来源默认开启；显式写入 `false`、空值或拼写错误都会关闭对应来源。修改后执行 `docker compose up -d --no-build app` 重建应用容器，`docker compose restart app` 不会读取新的环境变量。
 
@@ -161,7 +167,7 @@ v1.2.1 的首页「新番放送」和动漫页「每日放送」汇总已启用�
 
 确认后设置 `CALENDAR_BANGUMI_DATA=true` 并重建容器。应用每 12 小时检查一次静态包，60 秒超时，拒绝压缩传输和超过 32 MiB 的响应；`verified_at` 满 12 小时标旧、满 72 小时或跨周后不再有效。
 
-v1.2.2 支持在 `.env` 设置 `CALENDAR_BANGUMI_PROXY`，填写容器可访问的 HTTP(S) 代理地址。日历和官方封面共用此代理，留空时服务端直连。服务端抓取失败且无新鲜数据时，浏览器可尝试直连 `api.bgm.tv` 补抓排期。站长和管理员回传的排期全站可见，其他用户的回传仅本人可见。关闭 `CALENDAR_BANGUMI` 可停止该来源的日历抓取与补抓。
+从 v1.2.2 起，可在 `.env` 设置 `CALENDAR_BANGUMI_PROXY`，填写容器可访问的 HTTP(S) 代理地址。日历和官方封面共用此代理，留空时服务端直连。服务端抓取失败且无新鲜数据时，浏览器可尝试直连 `api.bgm.tv` 补抓排期。站长和管理员回传的排期全站可见，其他用户的回传仅本人可见。关闭 `CALENDAR_BANGUMI` 可停止该来源的日历抓取与补抓。
 
 浏览器重试官方封面时会直连 `lain.bgm.tv`。浏览器直连会向目标站点提供客户端 IP，受网络和跨域策略限制。若使用内容安全策略，为补抓放行 `connect-src https://api.bgm.tv`，为封面重试放行 `img-src https://lain.bgm.tv`。
 
@@ -263,6 +269,24 @@ docker compose exec -T postgres pg_dump -U neweratv -d neweratv -Fc \
 方案 B 用数据库供应商的备份功能，或从能连到库的环境用匹配数据库版本的 `pg_dump -Fc` 导出。把备份复制到独立存储；命名卷不是备份。恢复时先停止应用写入，将备份用 `pg_restore --exit-on-error --no-owner` 恢复到空的专用数据库，确认角色权限后再让应用连接恢复库。后台导出的 `.dat` 可用于支持版本之间的应用数据迁移；导入会覆盖目标站点数据，不能替代数据库备份。
 
 ## 升级、恢复与回滚
+
+### 从 v1.2.2 升级到 v1.2.3
+
+本次更新无需新增环境变量或数据库迁移。保留现有 PostgreSQL 和数据卷。
+
+1. 备份数据库和部署配置，记录当前镜像标签及摘要。在[版本发布页](https://github.com/jackieonway/neweratv/releases)确认 v1.2.3 已发布，再将 `.env` 中的 `NEWERATV_IMAGE` 设为 `ghcr.io/jackieonway/neweratv:1.2.3`。
+2. 在部署目录执行以下命令，仅更新应用容器。
+
+   ```sh
+   docker compose config --quiet
+   docker compose pull app
+   docker compose up -d --no-build --no-deps app
+   docker compose ps app
+   curl -fsS "http://$(docker compose port app 8080)/api/server-config"
+   ```
+
+3. 确认 `Version` 为 `1.2.3` 后刷新播放页。打开有历史记录的剧集，检查续播位置和片头片尾设置。
+4. 如需回滚，将 `NEWERATV_IMAGE` 改回原来的固定标签或摘要，重复第 2 步并确认版本。无需删除数据库卷。
 
 ### 从 v1.2.1 升级到 v1.2.2
 
