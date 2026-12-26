@@ -1,6 +1,6 @@
 # 拉取镜像并部署 NewEraTV
 
-需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下面以 `1.2.0` 为例。请在发布页确认目标标签及 digest 后再部署；若发布页尚未列出该版本，先继续使用已发布版本。不要使用浮动标签。
+需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下面以 [v1.2.2](https://github.com/jackieonway/neweratv/releases/tag/v1.2.2) 为例。请在发布页确认目标标签及 digest 后再部署；若发布页尚未列出该版本，先继续使用已发布版本。不要使用浮动标签。
 
 选择一种方式：**没有数据库，走方案 A；已有 PostgreSQL，走方案 B**。两套配置不能混在同一个 `compose.yaml` 中。
 
@@ -21,6 +21,8 @@ services:
       NEWERATV_PASSWORD: ${NEWERATV_PASSWORD:?请设置站长密码}
       DATABASE_URL: postgres://neweratv:${POSTGRES_PASSWORD:?请设置数据库密码}@postgres:5432/neweratv
       CALENDAR_BANGUMI: ${CALENDAR_BANGUMI-true}
+      CALENDAR_BANGUMI_PROXY: ${CALENDAR_BANGUMI_PROXY-}
+      NEWERATV_DLNA_LOCATIONS: ${NEWERATV_DLNA_LOCATIONS-}
       CALENDAR_BILIBILI_ANIME: ${CALENDAR_BILIBILI_ANIME-true}
       CALENDAR_BILIBILI_GUOCHUANG: ${CALENDAR_BILIBILI_GUOCHUANG-true}
       CALENDAR_BANGUMI_DATA: ${CALENDAR_BANGUMI_DATA-false}
@@ -54,7 +56,7 @@ volumes:
 在同一目录创建 `.env`，将两个示例密码替换为**不同的强随机密码**。数据库密码可用 `openssl rand -hex 32` 生成，以免拼接数据库 URL 时还需要转义。
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.0
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.2
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
@@ -94,6 +96,8 @@ services:
       NEWERATV_PASSWORD: ${NEWERATV_PASSWORD:?请设置站长密码}
       DATABASE_URL: ${DATABASE_URL:?请配置 PostgreSQL 连接地址}
       CALENDAR_BANGUMI: ${CALENDAR_BANGUMI-true}
+      CALENDAR_BANGUMI_PROXY: ${CALENDAR_BANGUMI_PROXY-}
+      NEWERATV_DLNA_LOCATIONS: ${NEWERATV_DLNA_LOCATIONS-}
       CALENDAR_BILIBILI_ANIME: ${CALENDAR_BILIBILI_ANIME-true}
       CALENDAR_BILIBILI_GUOCHUANG: ${CALENDAR_BILIBILI_GUOCHUANG-true}
       CALENDAR_BANGUMI_DATA: ${CALENDAR_BANGUMI_DATA-false}
@@ -106,7 +110,7 @@ services:
 对应的 `.env`：
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.0
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.2
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
@@ -121,15 +125,29 @@ DATABASE_URL='postgres://neweratv:替换为URL编码后的数据库密码@postgr
 - 用户名或密码中的 `@`、`:`、`/`、`#`、`%` 等字符须按 URL 组件做百分号编码；`.env` 的引号不能替代 URL 编码。
 - 远程数据库示例启用了 TLS 证书和主机名校验。数据库证书的主机名须匹配连接地址。使用私有 CA 时，把供应商提供的 CA 证书保存为部署目录的 `postgres-ca.pem`，在 `app.volumes` 添加 `./postgres-ca.pem:/etc/neweratv/postgres-ca.pem:ro`，并在 `app.environment` 添加 `PGSSLROOTCERT: /etc/neweratv/postgres-ca.pem`。
 
-## 动漫放送新增配置
+## 播放与投屏
+
+点播页默认使用「站内播放」。选择「浏览器播放」可使用浏览器原生控制条和支持的投屏功能。展开选集面板，分别在片头结束和片尾开始的位置点击「设置片头」「设置片尾」，开启「跳过片头片尾」。片尾按距结束的时间计算。
+
+独立播放器忽略网页跳转时，可选择「HLS 兼容」。此模式按完整分片裁剪点播清单，修改跳过设置后点击「重新加载清单」。进度按原片时间记录。遇到跨域限制、加密或不支持的清单时会尝试播放原片。独立播放器完全停止回传进度时，只能保存最后一次收到的位置。
+
+- **云端部署**。让手机或电脑与电视连接同一局域网，使用浏览器或系统投屏。站内播放和直播页的投屏面板也会按浏览器支持情况提供 Google Cast、AirPlay 或浏览器投屏。Google Cast 需要安全上下文和可访问的 `www.gstatic.com`。
+- **局域网部署**。服务端能访问电视时，开启电视的 DLNA 媒体渲染功能，点击「投屏 → 搜索 DLNA 电视 → 投放当前视频」。所有登录账号共享设备，可暂停或停止其他账号的投放。只向可信设备投放，电视会收到片源地址并直接读取媒体。
+- **组播受限**。可在 `.env` 填写 `NEWERATV_DLNA_LOCATIONS=http://192.168.1.50:1234/description.xml`，示例需替换为电视公布的实际描述地址。最多填写 16 个内网 IPv4 HTTP 地址，用英文逗号分隔。配置后只读指定设备，服务器仍需能够直连这些地址。
+
+多实例部署时，将同一登录会话的兼容清单生成和读取请求、DLNA 设备发现和控制请求转发到同一实例。不要共享缓存 `/api/playback/manifests/`。应用重启后请重新加载清单或搜索设备。
+
+## 动漫放送配置
+
+v1.2.1 的首页「新番放送」和动漫页「每日放送」汇总已启用的来源。首页从北京时间当天开始展示本周作品，同一作品只显示一次。部分来源不可用时，其余来源仍可显示。
 
 `1.1.0` 新增以下环境变量。未设置时，Bangumi、B 站番剧和国创三个主来源默认开启；显式写入 `false`、空值或拼写错误都会关闭对应来源。修改后执行 `docker compose up -d --no-build app` 重建应用容器，`docker compose restart app` 不会读取新的环境变量。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `CALENDAR_BANGUMI` | 开启 | 首页「新番放送」和动漫页的 Bangumi 常规放送，来源 `api.bgm.tv` |
-| `CALENDAR_BILIBILI_ANIME` | 开启 | 动漫页 B 站番剧时间表，来源 `api.bilibili.com` |
-| `CALENDAR_BILIBILI_GUOCHUANG` | 开启 | 动漫页 B 站国创时间表，来源 `api.bilibili.com` |
+| `CALENDAR_BILIBILI_ANIME` | 开启 | 首页与动漫页的 B 站番剧时间表，来源 `api.bilibili.com` |
+| `CALENDAR_BILIBILI_GUOCHUANG` | 开启 | 首页与动漫页的 B 站国创时间表，来源 `api.bilibili.com` |
 | `CALENDAR_BANGUMI_DATA` | 关闭 | 可选静态排期推算，开启时还需配置有效的 `CALENDAR_STATIC_REVIEW` |
 | `CALENDAR_STATIC_REVIEW` | 空 | 人工核验记录（单行 JSON）；`CALENDAR_BANGUMI_DATA=true` 且记录有效时才会抓取 `cdn.jsdelivr.net` |
 
@@ -143,7 +161,11 @@ DATABASE_URL='postgres://neweratv:替换为URL编码后的数据库密码@postgr
 
 确认后设置 `CALENDAR_BANGUMI_DATA=true` 并重建容器。应用每 12 小时检查一次静态包，60 秒超时，拒绝压缩传输和超过 32 MiB 的响应；`verified_at` 满 12 小时标旧、满 72 小时或跨周后不再有效。
 
-应用容器需能直连 `api.bgm.tv`、`api.bilibili.com`、`cdn.jsdelivr.net`（开启静态推算时）、`api.github.com`（版本检查）以及已配置的视频源、直播源和 EPG。日历刷新客户端不读取 `HTTP_PROXY` / `HTTPS_PROXY`。使用反向代理或 CDN 时，不要共享缓存 `/api/bangumi/calendar` 和 `/api/anime/calendar`；应用对这两个接口返回 `Cache-Control: private, no-store`。
+v1.2.2 支持在 `.env` 设置 `CALENDAR_BANGUMI_PROXY`，填写容器可访问的 HTTP(S) 代理地址。日历和官方封面共用此代理，留空时服务端直连。服务端抓取失败且无新鲜数据时，浏览器可尝试直连 `api.bgm.tv` 补抓排期。站长和管理员回传的排期全站可见，其他用户的回传仅本人可见。关闭 `CALENDAR_BANGUMI` 可停止该来源的日历抓取与补抓。
+
+浏览器重试官方封面时会直连 `lain.bgm.tv`。浏览器直连会向目标站点提供客户端 IP，受网络和跨域策略限制。若使用内容安全策略，为补抓放行 `connect-src https://api.bgm.tv`，为封面重试放行 `img-src https://lain.bgm.tv`。
+
+应用容器需能访问 `api.bgm.tv`、`api.bilibili.com`、`cdn.jsdelivr.net`（开启静态推算时）、`api.github.com`（版本检查）以及已配置的视频源、直播源和 EPG。日历刷新客户端不读取 `HTTP_PROXY` / `HTTPS_PROXY`。使用反向代理或 CDN 时，不要共享缓存 `/api/bangumi/calendar` 和 `/api/anime/calendar`；应用对这两个接口返回 `Cache-Control: private, no-store`。
 
 ## 启动与检查
 
@@ -242,6 +264,38 @@ docker compose exec -T postgres pg_dump -U neweratv -d neweratv -Fc \
 
 ## 升级、恢复与回滚
 
+### 从 v1.2.1 升级到 v1.2.2
+
+1. 备份数据库和部署配置，保留原数据卷。应用启动时会创建 `browser_calendar` 表，数据库账号需要建表权限。
+2. 在发布页核对镜像标签和摘要，将 `.env` 中的 `NEWERATV_IMAGE` 改为 `ghcr.io/jackieonway/neweratv:1.2.2`。无新增必填项。使用可选代理或电视地址时，将上方示例中对应的环境变量也加入 `app.environment`。
+3. 在部署目录执行以下命令。
+
+   ```sh
+   docker compose config --quiet
+   docker compose pull app
+   docker compose up -d --no-build --no-deps app
+   docker compose logs --tail=100 app
+   ```
+
+4. 核对 `/api/server-config` 版本，刷新浏览器并检查播放记录、跳过设置、换集、日历和投屏。部署在共享网络时留意所有登录账号均可控制服务端发现的电视。
+
+### 从 v1.2.0 升级到 v1.2.1
+
+本次升级无需新增配置。原有日历来源开关继续生效，已关闭的来源不会自动开启。
+
+1. 备份数据库和部署目录，保留原数据卷。将 `.env` 中的 `NEWERATV_IMAGE` 设为 `ghcr.io/jackieonway/neweratv:1.2.1`。
+2. 在部署目录执行以下命令，仅更新应用容器。
+
+   ```sh
+   docker compose config --quiet
+   docker compose pull app
+   docker compose up -d --no-build --no-deps app
+   docker compose ps
+   docker compose logs --tail=100 app
+   ```
+
+3. 确认 `/api/server-config` 显示新版本。登录后检查播放记录、收藏、首页新番放送、动漫页和顶部账号菜单。手机和平板仍可使用底部「我的」入口。
+
 ### 从 v1.1.0 升级到 v1.2.0
 
 1. **备份** PostgreSQL 和部署目录的 `.env`，记录原镜像标签，保留原数据库卷。不在此步骤升级 PostgreSQL 主版本。
@@ -251,7 +305,7 @@ docker compose exec -T postgres pg_dump -U neweratv -d neweratv -Fc \
 
 轮换站长密码时，一并递增 `NEWERATV_OWNER_CREDENTIAL_VERSION`（默认 `1`），并重建应用容器。多实例应协调使用同一版本；过渡期仍使用旧版本的实例会拒绝站长认证。
 
-### 恢复 v1.2.0 的数据库快照
+### 恢复 v1.2.x 的数据库快照
 
 全量快照会恢复会话记录。**恢复后先保持应用流量隔离**，确认所有实例的旧 Cookie 兑换关闭，再对恢复出的目标库执行：
 
