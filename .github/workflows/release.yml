@@ -1,0 +1,196 @@
+name: 隔离构建与发布
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [fixture, verify]
+        default: fixture
+        required: true
+        description: 公开样例或已授权版本验证，均不发布
+      tag:
+        type: string
+        description: 验证版本标签
+      sha:
+        type: string
+        description: 验证提交的完整 SHA
+  repository_dispatch:
+    types: [release-request]
+
+permissions: {}
+concurrency:
+  group: ${{ github.event_name == 'repository_dispatch' && 'production' || format('test-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.mode == 'fixture' && 'v0.0.0' || inputs.tag || github.event.client_payload.tag }}
+  SOURCE_SHA: ${{ inputs.mode == 'fixture' && github.sha || inputs.sha || github.event.client_payload.sha }}
+  PUBLISH: ${{ github.event_name == 'repository_dispatch' }}
+  DOCKER_BUILD_RECORD_UPLOAD: 'false'
+  DOCKER_BUILD_SUMMARY: 'false'
+  IMAGE: ghcr.io/jackieonway/neweratv
+
+jobs:
+  gate:
+    if: >-
+      github.repository_id == '1502965583' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && github.actor_id == '42193724' &&
+      (inputs.mode == 'fixture' || (inputs.mode == 'verify' && vars.SOURCE_ENABLED == 'true'))) ||
+      (github.event_name == 'repository_dispatch' && vars.SOURCE_ENABLED == 'true' &&
+      vars.PUBLISH_ENABLED == 'true' && github.actor_id == vars.DISPATCHER_BOT_ID))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: 校验请求
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          python3 .github/release/source.py validate
+
+  compile:
+    needs: gate
+    runs-on: ${{ matrix.runner }}
+    environment: ${{ inputs.mode == 'fixture' && 'public-fixture' || 'source-access' }}
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - if: inputs.mode == 'fixture'
+        run: python3 .github/release/fixture.py
+      - if: inputs.mode != 'fixture'
+        id: reader
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          client-id: ${{ vars.READER_CLIENT_ID }}
+          private-key: ${{ secrets.READER_PRIVATE_KEY }}
+          owner: jackieonway
+          repositories: ${{ secrets.SOURCE_NAME }}
+          permission-contents: read
+          skip-token-revoke: true
+      - if: inputs.mode != 'fixture'
+        name: 获取快照并撤销令牌
+        env:
+          SOURCE_REPO: jackieonway/${{ secrets.SOURCE_NAME }}
+          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          NOTES_HASH: ${{ github.event.client_payload.notes_hash }}
+        run: |
+          python3 .github/release/source.py fetch >/dev/null 2>&1 || { echo '版本或快照校验失败'; exit 1; }
+      - name: 断网编译并检查输出
+        run: |
+          bash .github/release/compile.sh || { echo '编译或制品检查失败'; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bin-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/bin/neweratv-server
+            ${{ runner.temp }}/bin/LICENSE
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - if: github.event_name == 'repository_dispatch' && matrix.arch == 'amd64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  test:
+    needs: compile
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: bin-${{ matrix.arch }}
+          path: ${{ runner.temp }}/bin
+      - name: 组装镜像并测试 PostgreSQL 与 HTTP
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          bash .github/release/smoke.sh || { echo '镜像组装或启动验证失败'; exit 1; }
+      - if: github.event_name == 'repository_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  publish:
+    needs: test
+    if: github.event_name == 'repository_dispatch' && vars.PUBLISH_ENABLED == 'true'
+    environment: production
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}
+      - id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/release/publish.sh
+
+  release:
+    needs: publish
+    if: github.event_name == 'repository_dispatch' && vars.PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: notes
+          path: ${{ runner.temp }}
+      - id: writer
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          client-id: ${{ vars.WRITER_CLIENT_ID }}
+          private-key: ${{ secrets.WRITER_PRIVATE_KEY }}
+          permission-contents: write
+      - env:
+          GH_TOKEN: ${{ steps.writer.outputs.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          NOTES_HASH: ${{ github.event.client_payload.notes_hash }}
+        run: bash .github/release/announce.sh
