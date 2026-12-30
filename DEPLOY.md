@@ -1,6 +1,6 @@
 # 拉取镜像并部署 NewEraTV
 
-需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下文以 v1.2.4 为例。请核对目标标签及镜像摘要后再部署。若发布页尚未列出该版本，先沿用已发布的固定版本。
+需要 Docker Engine 和 Docker Compose v2，不需要下载源码或安装 Rust、Node.js。镜像托管于 `ghcr.io/jackieonway/neweratv`。部署前，请从 [版本发布页](https://github.com/jackieonway/neweratv/releases) 获取实际的镜像标签。下文以 v1.3.0 为例。请核对目标标签及镜像摘要后再部署。若发布页尚未列出该版本，先沿用已发布的固定版本。
 
 选择一种方式：**没有数据库，走方案 A；已有 PostgreSQL，走方案 B**。两套配置不能混在同一个 `compose.yaml` 中。
 
@@ -56,7 +56,7 @@ volumes:
 在同一目录创建 `.env`，将两个示例密码替换为**不同的强随机密码**。数据库密码可用 `openssl rand -hex 32` 生成，以免拼接数据库 URL 时还需要转义。
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.4
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.3.0
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
@@ -110,7 +110,7 @@ services:
 对应的 `.env`：
 
 ```dotenv
-NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.2.4
+NEWERATV_IMAGE=ghcr.io/jackieonway/neweratv:1.3.0
 NEWERATV_PORT=8080
 NEWERATV_USERNAME=admin
 NEWERATV_PASSWORD='替换为站长密码'
@@ -207,7 +207,7 @@ curl -fsS http://127.0.0.1:8080/api/server-config
 | 后台配置加载失败 | 在后台点击「重试」。若提示权限变化，核对当前账号的管理权限 |
 | 更新后提示「页面暂时无法打开」 | 点击「重新加载」或「返回首页」。检查反向代理是否缓存了旧的入口 HTML，以及多实例是否提供同一版静态资源 |
 
-载入 v1.2.4 后，在线打开点播、直播或后台时，如遇可识别的脚本或样式加载错误，网页会尝试自动重载一次并保留当前地址。反向代理和 CDN 应允许入口 HTML 重新验证，保留缺失资源的 404 响应和 `Cache-Control: no-store`。仅对带内容哈希的静态资源使用长期缓存。
+载入 v1.3.0 后，在线打开点播、直播或后台时，如遇可识别的脚本或样式加载错误，网页会尝试自动重载一次并保留当前地址。反向代理和 CDN 应允许入口 HTML 重新验证，保留缺失资源的 404 响应和 `Cache-Control: no-store`。仅对带内容哈希的静态资源使用长期缓存。
 
 ## 反向代理与登录设备 IP
 
@@ -287,6 +287,31 @@ docker compose exec -T postgres pg_dump -U neweratv -d neweratv -Fc \
 方案 B 用数据库供应商的备份功能，或从能连到库的环境用匹配数据库版本的 `pg_dump -Fc` 导出。把备份复制到独立存储；命名卷不是备份。恢复时先停止应用写入，将备份用 `pg_restore --exit-on-error --no-owner` 恢复到空的专用数据库，确认角色权限后再让应用连接恢复库。后台导出的 `.dat` 可用于支持版本之间的应用数据迁移；导入会覆盖目标站点数据，不能替代数据库备份。
 
 ## 升级、恢复与回滚
+
+### 从 v1.2.4 升级到 v1.3.0
+
+**不兼容变更**　服务端 v1.3.0 要求提交播放进度、观看历史和收藏时携带版本。旧网页和客户端 v1.0.1 及更早版本只能读取这些资料，保存、删除和清空会失败（HTTP 428）。客户端 v1.1.0 连接旧服务端时仍缺少并发写入保护。
+
+| 服务端 | 网页或原生客户端 | 播放进度、观看历史和收藏 |
+| --- | --- | --- |
+| v1.3.0 | 新版网页或客户端 v1.1.0 | 支持版本校验。两台设备同时改同一条时，先保存的操作生效，过期请求返回 HTTP 409。 |
+| v1.3.0 | 未刷新的旧网页或客户端 v1.0.1 及更早版本 | 仍可读取，保存、删除和清空会因缺少版本返回 HTTP 428。本机显示的变化可能尚未同步。 |
+| v1.2.4 及更早版本 | 客户端 v1.1.0 | 旧服务端不校验版本，其他设备仍可能覆盖进度或恢复已删除的记录。 |
+
+1. 在[服务端发布页](https://github.com/jackieonway/neweratv/releases)和[客户端发布页](https://github.com/jackieonway/neweratv-client/releases)确认两个目标版本均可用。让用户先联网同步，确认重要资料已保存。备份数据库和部署配置，记录旧镜像摘要，保留数据卷。
+2. 将 `.env` 中的 `NEWERATV_IMAGE` 改为 `ghcr.io/jackieonway/neweratv:1.3.0`。反向代理须保留请求和响应中的 `X-Personal-Version`，禁止共享缓存个人资料。停止所有旧应用实例后再启动新版本，首次启动自动执行数据库迁移 007，无需新增环境变量。
+
+   ```sh
+   docker compose config --quiet
+   docker compose pull app
+   docker compose stop app
+   docker compose up -d --no-build --no-deps app
+   docker compose ps app
+   curl -fsS "http://$(docker compose port app 8080)/api/server-config"
+   ```
+
+3. 确认 `Version` 为 `1.3.0`，刷新旧网页并升级各端。用两台设备验证进度、收藏和删除。出现 409 时重新读取最新资料，避免直接重发旧内容。已升级仍出现 428 时检查代理和页面缓存。旧登录记录缺少设备平台，重新登录后才会显示。
+4. 回退前停止写入并另做备份，按原摘要恢复旧应用。旧版可保留新增表，但不再校验版本。若旧版已写入或恢复过数据库快照，再次升级前需停写并废弃旧资料版本，避免复用历史版本号。恢复旧备份会丢失备份后的变更。
 
 ### 从 v1.2.3 升级到 v1.2.4
 
